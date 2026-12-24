@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-trae-auth",
-  "version": "0.2.93",
+  "version": "0.2.93-local.20261224-r1",
   "description": "OpenCode provider plugins for Trae: Trae CN (trae.cn) and Trae Global (trae.ai), free tier included, with Trae's own browser sign-in",
   "type": "module",
   "main": "./opencode.mjs",
@@ -12,21 +12,52 @@
     "agentv3.mjs",
     "opencode.mjs",
     "opencode2.mjs",
-    "README.md"
+    "assets",
+    "docs",
+    "scripts",
+    "tests",
+    "README.md",
+    "README.upstream.md",
+    "CHANGELOG.md",
+    "NOTICE.md",
+    "PROVENANCE.md",
+    "ERROR-CODES.md",
+    "AGENTS.md",
+    "LICENSE",
+    "registry-entry.json"
   ],
   "keywords": [
     "opencode",
     "opencode-plugin",
     "magpie",
+    "magpie-plugin",
+    "provider",
     "trae",
     "trae-cn",
     "trae-global",
     "bytedance"
   ],
   "license": "MIT",
+  "magpie": {
+    "name": "Trae",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IlRyYWUiPgogIDxyZWN0IHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiByeD0iMjgiIGZpbGw9IiMwZjE3MmEiLz4KICA8cGF0aCBkPSJNMzAgMzRoNjh2MThINzJ2NDZINTRWNTJIMzB6IiBmaWxsPSIjMzhiZGY4Ii8+CiAgPGNpcmNsZSBjeD0iOTIiIGN5PSI5NiIgcj0iMTAiIGZpbGw9IiNmNDNmNWUiLz4KPC9zdmc+Cg=="
+  },
+  "author": "Zey0829",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "scripts": {
+    "test": "node --test \"tests/**/*.test.mjs\"",
+    "check": "node scripts/check.mjs",
+    "doctor": "node scripts/doctor.mjs",
+    "probe": "node scripts/probe-live.mjs"
+  },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/magpie-community/plugins.git",
-    "directory": "packages/trae"
+    "url": "git+https://github.com/magpie-provider-Zey/magpie-trae-auth.git"
+  },
+  "homepage": "https://github.com/magpie-provider-Zey/magpie-trae-auth#readme",
+  "bugs": {
+    "url": "https://github.com/magpie-provider-Zey/magpie-trae-auth/issues"
   }
 }

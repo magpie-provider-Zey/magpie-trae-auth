@@ -5325,6 +5325,149 @@ function dollarUsageOf(v) {
 
 // ---- the plugin ---------------------------------------------------------------------
 
+// ---- local: Trae CN public model table (naming standard + slim list) ----
+// One entry per vendor x series: the newest/flagship model at its largest
+// context (its -max twin when Trae lists one). Public id: clean slug with
+// the version and no vendor prefix; api.id keeps the raw config_name the
+// request is sent with. Display name: model name + version/variant, with
+// the public id's alphanumerics in it (magpie appends the id as small text
+// otherwise). Old raw ids stay request aliases. Context: >= 1,000,000 is
+// reported as 1,000,000 (the UI shows 1M); below that the real value plus
+// a K tag; unknown is left out. Versions only where evidence exists:
+// deepseek-v4.1-flash fingerprints as 1017 (model lab, 87.9%), the 1214
+// entry names its own version, others keep the name Trae lists.
+const TRAE_CN_KEEP = [
+  ["deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214"],
+  ["DeepSeek-V4-Pro", "deepseek-v4-pro", "DeepSeek V4 Pro"],
+  ["glm-5.3", "glm-5.3", "GLM-5.3"],
+  ["glm-5.3-flash", "glm-5.3-flash", "GLM-5.3-Flash"],
+  ["glm-5.3-flashx", "glm-5.3-flashx", "GLM-5.3-FlashX"],
+  ["glm-5v-turbo", "glm-5v-turbo", "GLM-5V-Turbo"],
+  ["kimi-k3", "kimi-k3", "Kimi-K3"],
+  ["kimi-k3.2-flash", "kimi-k3.2-flash", "Kimi-K3.2-Flash"],
+  ["kimi-k2.7-code", "kimi-k2.7-code", "Kimi-K2.7-Code"],
+  ["minimax-m4", "minimax-m4", "MiniMax-M4"],
+  ["minimax-m3.1-flash", "minimax-m3.1-flash", "MiniMax-M3.1-Flash"],
+  ["qwen3.8-max", "qwen3.8-max", "Qwen3.8-Max"],
+  ["qwen3.8-flash", "qwen3.8-flash", "Qwen3.8-Flash"],
+  ["qwen-3.7-plus", "qwen-3.7-plus", "Qwen3.7-Plus"],
+  ["qwen3-coder", "qwen3-coder", "Qwen3-Coder-Next"],
+  ["Doubao-Seed-2.1-Pro", "doubao-seed-2.1-pro", "Doubao Seed 2.1 Pro"],
+  ["doubao-seed-2.2-turbo", "doubao-seed-2.2-turbo", "Doubao Seed 2.2 Turbo"],
+  ["Doubao-Seed-Evolving", "doubao-seed-evolving", "Doubao Seed Evolving"],
+  ["Doubao-Seed-Code", "doubao-seed-code", "Doubao Seed Code"],
+  ["mimo-v2.6-pro", "mimo-v2.6-pro", "MiMo-V2.6-Pro"],
+  ["mimo-v2.6-flash", "mimo-v2.6-flash", "MiMo-V2.6-Flash"],
+  ["step-5-preview", "step-5-preview", "Step 5 Preview"],
+]
+const traeCnKeepOf = (asked) => {
+  const key = String(asked ?? "").trim().toLowerCase()
+  if (!key) return null
+  for (const row of TRAE_CN_KEEP) {
+    const raw = row[0]
+    if (key === row[1] || key === raw.toLowerCase() || key === (raw + MAX).toLowerCase()) return row
+  }
+  return null
+}
+const traeCnLimitOf = (context, output) => {
+  const n = Number(context)
+  if (!Number.isFinite(n) || n <= 0) return {}
+  const ctx = n >= 1_000_000 ? 1_000_000 : Math.trunc(n)
+  const out = Number(output)
+  const limit = { context: ctx, ...(Number.isFinite(out) && out > 0 ? { output: Math.trunc(out) } : {}) }
+  return ctx >= 1_000_000 ? { limit } : { limit, tag: `${Math.round(ctx / 1000)}K` }
+}
+// listed (raw-id keyed) -> public table; empty when Trae listed none of the
+// kept models (then the caller keeps the raw list rather than an empty one)
+const traeCnPublicTable = (listed) => {
+  const out = {}
+  for (const [raw, publicId, name] of TRAE_CN_KEEP) {
+    const use = listed[raw + MAX] ? raw + MAX : listed[raw] ? raw : null
+    if (!use) continue
+    const own = listed[use]
+    const row = { ...own, id: publicId, name, api: { ...(own.api ?? {}), id: use } }
+    const ctx = traeCnLimitOf(own.limit?.context, own.limit?.output)
+    if (ctx.limit) row.limit = ctx.limit
+    if (ctx.tag) row.tag = ctx.tag
+    else delete row.tag
+    out[publicId] = row
+  }
+  return out
+}
+const traeEchoFields = (value, target) => {
+  let changed = false
+  if (!value || typeof value !== "object" || Array.isArray(value)) return changed
+  if (typeof value.model === "string" && value.model !== target) {
+    value.model = target
+    changed = true
+  }
+  for (const holder of [value.message, value.response]) {
+    if (holder && typeof holder === "object" && !Array.isArray(holder) && typeof holder.model === "string" && holder.model !== target) {
+      holder.model = target
+      changed = true
+    }
+  }
+  return changed
+}
+// Every successful (2xx) reply carries the public model id in `model`:
+// JSON bodies, each SSE data frame, and the closing usage frame.
+const traeEchoPublic = async (response, target) => {
+  if (!response || !response.ok || !target) return response
+  const type = (response.headers.get("content-type") ?? "").toLowerCase()
+  const headers = new Headers(response.headers)
+  if (type.includes("event-stream") && response.body) {
+    const decoder = new TextDecoder()
+    const encoder = new TextEncoder()
+    let buf = ""
+    const rewrite = (line) => {
+      const m = /^(\s*data:\s?)(.*)$/.exec(line)
+      if (!m) return line
+      const payload = m[2]
+      if (!payload.trim() || payload.trim() === "[DONE]") return line
+      try {
+        const v = JSON.parse(payload)
+        if (!traeEchoFields(v, target)) return line
+        return m[1] + JSON.stringify(v)
+      } catch {
+        return line
+      }
+    }
+    headers.delete("content-length")
+    const stream = response.body.pipeThrough(new TransformStream({
+      transform(chunk, ctl) {
+        buf += decoder.decode(chunk, { stream: true })
+        for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+          let line = buf.slice(0, i)
+          buf = buf.slice(i + 1)
+          const cr = line.endsWith("\r") ? "\r" : ""
+          if (cr) line = line.slice(0, -1)
+          ctl.enqueue(encoder.encode(rewrite(line) + cr + "\n"))
+        }
+      },
+      flush(ctl) {
+        buf += decoder.decode()
+        if (buf) ctl.enqueue(encoder.encode(rewrite(buf)))
+      },
+    }))
+    return new Response(stream, { status: response.status, statusText: response.statusText, headers })
+  }
+  if (type.includes("json")) {
+    const text = await response.text()
+    let out = text
+    try {
+      const v = JSON.parse(text)
+      if (traeEchoFields(v, target)) out = JSON.stringify(v)
+    } catch {}
+    headers.delete("content-length")
+    headers.delete("content-encoding")
+    return new Response(out, { status: response.status, statusText: response.statusText, headers })
+  }
+  return response
+}
+
+// for tests: the local Trae CN public-table helpers (pure functions)
+export const __traeLocalTest = { TRAE_CN_KEEP, traeCnKeepOf, traeCnLimitOf, traeCnPublicTable, traeEchoFields, traeEchoPublic }
+
 const makePlugin = (site) => async ({ client }) => {
   // renewals under way, one to a refresh token (Trae spends it once), and
   // the last each account got here, so a sign-in from before it is given
@@ -6356,6 +6499,10 @@ const makePlugin = (site) => async ({ client }) => {
           // the last list that answered, when this read failed: OpenCode
           // takes it as it is, and magpie is told it wasn't read now
           if (failed) listed[FELL_BACK] = true
+          if (site.id === "trae-cn") {
+            const slim = traeCnPublicTable(listed)
+            if (Object.keys(slim).length) return slim
+          }
           return listed
         } catch (e) {
           if (e instanceof Expired) throw e
@@ -6396,6 +6543,18 @@ const makePlugin = (site) => async ({ client }) => {
             }
             const signIn = a.renewed ? "renewed" : "kept"
             const who = a.uid || a.name
+            // local: Trae CN asks upstream by its raw config_name (a kept
+            // model's -max twin when it has one) and answers with the public
+            // id the caller asked for. Old raw ids stay request aliases.
+            let publicModel = String(req.model ?? "")
+            if (site.id === "trae-cn") {
+              const keep = traeCnKeepOf(req.model)
+              if (keep) {
+                publicModel = keep[1]
+                if (!listedBy.has(keep[0] + MAX) && !listedBy.has(keep[0])) await readList(a)
+                req.model = listedBy.has(keep[0] + MAX) ? keep[0] + MAX : keep[0]
+              }
+            }
             // a twin id asked before the list was read here: Trae knows it by
             // no name, so the list is read (once per REREAD_MS) for its entry.
             // So is a model the site's fallback list doesn't name, on a site
@@ -6482,7 +6641,7 @@ const makePlugin = (site) => async ({ client }) => {
               const out = await askDirect(req, dir, base, ac, site)
               if (out) {
                 out.headers.set("X-Magpie-Sign-In", signIn)
-                return out
+                return await traeEchoPublic(out, publicModel)
               }
             }
             // Trae CN's agent task (agentv3.mjs), asked as the account's
@@ -6562,7 +6721,7 @@ const makePlugin = (site) => async ({ client }) => {
               const bill = (usage) => turnBilling(a, site, task.session_id, { usage, signal: ac.signal, wait: req.stream ? BILLING_WAIT.stream : BILLING_WAIT.body, fresh: true })
               const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site, 0, 0, bill)
               out.headers.set("X-Magpie-Sign-In", "renewed")
-              return out
+              return await traeEchoPublic(out, publicModel)
             }
             if (v3able && Date.now() - (onV3.get(who) ?? -Infinity) < V3_HOLD) {
               const out = await askV3()
@@ -6731,7 +6890,7 @@ const makePlugin = (site) => async ({ client }) => {
                 if (!out.headers.has("X-Magpie-Sign-In")) {
                   out.headers.set("X-Magpie-Sign-In", out.ok ? "renewed" : signIn)
                 }
-                return out
+                return await traeEchoPublic(out, publicModel)
                 }
               }
               if (!refused) break

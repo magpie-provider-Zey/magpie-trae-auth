@@ -1,0 +1,46 @@
+# Trae 协议事实与本地规则
+
+来源：上游 `@magpie-community/opencode-trae-auth` 0.2.93 的 `index.mjs` / `agentv3.mjs` 注释与源码（`magpie-community/plugins` `packages/trae`，commit `01c5f3ca930c`），加本仓库 2026-12-24 的本地改动。上游 `README.upstream.md` 保留原文。
+
+## 两个站点
+
+| id | 网页 | 登录/账号 | 模型 | 其它 |
+|---|---|---|---|---|
+| `trae-cn` | `https://www.trae.cn` | `https://api.trae.cn` | `https://trae-api-cn.mchost.guru` | `api5-normal.mchost.guru`（结算）、`console.enterprise.trae.cn`（企业席位，人民币） |
+| `trae-global` | `https://www.trae.ai` | `https://growsg-normal.trae.ai` | `https://coresg-normal.trae.ai`（SG）/ `https://coreva-normal.trae.ai`（US） | `api-sg-central.trae.ai` / `api-us-east.trae.ai`（用量）、`console.enterprise.trae.ai` |
+
+- 授权页把浏览器回调到 `127.0.0.1`，带回 Cloud-IDE-JWT 与 refresh token；refresh token 在 `/cloudide/api/v3/trae/oauth/ExchangeToken` 换新 JWT。续期也会用设备绑定的 `/trae/api/v3/oauth/ExchangeToken`（P-256 DeviceProof）。
+- 对话：`POST /api/agent/v3/llm_utils_chat`（SSE）；账号被 4011 拒绝时改走 `POST /api/agent/v3/create_agent_task`（`agentv3.mjs`，请求体 AES-256-GCM 加密，图片先 `uploadImage`，按 `task.session_id` 读结算 `turnBilling`）。
+- 模型列表：`POST /api/ide/v1/batch_get_detail_param`（备 `/api/ide/v1/get_detail_param`），按 `onPlan` 与账号被拒记录过滤；Trae CN 3.4.x IDE 的 `builder_v3`/`builder` 也问。
+- 签到：`/trae/api/v2/ug/checkin_credits/status`、`/claim`；按设备计，一天一台设备只记一个账号（9074/9095）。
+- 额度：消费者账号 Credits 页 `usage`；`credits()` 汇总 `user_entitlement_pack_list`。
+
+## Credits / outlasts（上游 0.2.92 起）
+
+```js
+const outlasts = Math.max(0, Math.min(dated - lapsing, limit - used))
+```
+
+- `dated`：有可读截止时间、仍有余额、未到期包的剩余之和。
+- `lapsing`：最早到期那批的剩余；`until` 是它。
+- **没有截止时间的包不计入 outlasts**（同 WorkBuddy 规则），`until` 也只看有截止时间的包。
+- 窗口在 `runsOut` 旁按需附 `outlasts`（`round(c.outlasts) > 0` 才写）。
+- 本地没有 outlasts 改动（旧 0.2.89 补丁会把无截止时间的包计入，已随上游升级退役）。
+
+## Trae CN 公开模型表（本地）
+
+`index.mjs` 的 `TRAE_CN_KEEP` 22 条，按 `[raw config_name, 公开 id, 显示名]`；`provider.models` 只把 Trae 目录里列出（`listed[raw]` 或 `listed[raw + "-max"]`，优先 `-max`）的条目变成公开表：
+
+- `id` = 公开 id（干净 slug、带版本、无厂商前缀）；`api.id` = 上游 raw（含 `-max`）。
+- `name` = 显示名；去非字母数字小写后包含公开 id 的字母数字串。
+- `limit.context`：≥ 1,000,000 写 1,000,000，不写 `tag`；< 1M 保留真实值并写 `tag = round(ctx/1000) + "K"`；未知跳过。
+- 请求侧 `loader.fetch`：`traeCnKeepOf(req.model)` 认公开 id、raw、raw + `-max`（大小写不敏感），命中后 `req.model` 换成 `listedBy` 有的 `raw + "-max"` 或 `raw`，并记下 `publicModel` 供回显。
+- 回显 `traeEchoPublic(response, publicModel)`：仅 2xx；`content-type` 含 `event-stream` 时逐行改写 `data:` JSON 的 `model`（`[DONE]` 不动）；含 `json` 时整包解析改写；改 `message.model` / `response.model`；删 `content-length`（JSON 改写另删 `content-encoding`）；非 2xx 原样返回。
+- 纯函数经 `__traeLocalTest` 导出给离线测试；上游 `_internal` 导出（`credits` 等）照旧。
+
+## 错误与状态
+
+- 401 / 1001 / 20101 / 429 等见 `ERROR-CODES.md`。
+- `X-Magpie-Sign-In`：`expired`（登录被拒）、`kept`（仍有效）、`renewed`（本轮续期过）。
+- 4011 长时间连续（`REFUSED_LONG` 30 分钟或首请求前空闲够长）时错误文案改为「不是短限流」并带 `Retry-After: 1800`；4008 且账号积分页同日已空时给 `resets_at` 下一个北京时间 0 点。
+- 本地 bug 修复：无（错误层照上游）；本地只加了模型表/别名/回显。

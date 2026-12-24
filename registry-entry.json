@@ -1,0 +1,9 @@
+{
+  "package": "@magpie-community/opencode-trae-auth",
+  "name": "Trae",
+  "providers": ["trae-cn", "trae-global"],
+  "summary": {
+    "en": "Trae CN and Trae Global for magpie: own browser sign-in, a slim 22-model public table for Trae CN with clean ids, 1M/K context limits and normalized model echo.",
+    "zh": "Trae CN 与 Trae Global 接进 magpie：自己的浏览器登录，Trae CN 精简 22 个公开模型（干净 id、1M/K 上下文徽章、回显归一）。"
+  }
+}
