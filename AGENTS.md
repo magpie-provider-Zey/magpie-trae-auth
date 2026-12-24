@@ -1,6 +1,6 @@
 # AGENTS.md —— 给 AI 执行者的入口
 
-本仓库是 Trae（Trae CN + Trae Global）的 magpie / OpenCode 供应商插件 fork：上游 `@magpie-community/opencode-trae-auth` 0.2.93 + 本地 Trae CN 公开模型表。provider id：`trae-cn`、`trae-global`。
+本仓库是 Trae（Trae CN + Trae Global）的独立 magpie / OpenCode 供应商插件，归 `magpie-provider-Zey` 组织维护：独立仓库（`github:magpie-provider-Zey/magpie-trae-auth`）、默认分支 `feat/trae-0.2.93-local`、可独立安装。provider id：`trae-cn`、`trae-global`。来源记录见 [NOTICE.md](NOTICE.md) 与 [PROVENANCE.md](PROVENANCE.md)，上游只作来源。
 
 ## 命令
 
@@ -15,14 +15,14 @@ npm run probe      # 默认 dry-run；node scripts/probe-live.mjs --live 才读 
 
 | 路径 | 管什么 |
 |---|---|
-| `index.mjs` | 插件主体（上游 0.2.93）+ 本地 `TRAE_CN_KEEP` / `traeCn*` / `traeEchoPublic` / `__traeLocalTest` |
-| `agentv3.mjs` | Trae CN agent-v3 任务（上游原样） |
-| `opencode.mjs` / `opencode2.mjs` | OpenCode 1.x / 2.x 入口（上游原样） |
+| `index.mjs` | 插件主体 + `TRAE_CN_KEEP` / `traeCn*` / `traeEchoPublic` / `__traeLocalTest` |
+| `agentv3.mjs` | Trae CN agent-v3 任务 |
+| `opencode.mjs` / `opencode2.mjs` | OpenCode 1.x / 2.x 入口 |
 | `assets/icon.svg` | 图标，与 `package.json` 的 `magpie.icon` data URI 同源 |
 | `docs/protocol.md` | 端点、模型表、credits/outlasts、错误 |
 | `scripts/` | `check.mjs`、`doctor.mjs`、`probe-live.mjs` |
-| `tests/` | 离线测试（公开表、上下文、回显、上游 credits 规则） |
-| `README.upstream.md` | 上游 README 原文（不改） |
+| `tests/` | 离线测试（公开表、上下文、回显、credits 规则） |
+| `README.upstream.md` | 来源 README 原文（不改） |
 
 ## 不能改坏的规则
 
@@ -31,6 +31,6 @@ npm run probe      # 默认 dry-run；node scripts/probe-live.mjs --live 才读 
 3. **上下文与 tag**：≥ 1,000,000 写 `1_000_000`、不写 tag；< 1M 保留真实值并写 `round(ctx/1000)+"K"`；未知不写 `limit`/`tag`。
 4. **别名**：公开 id、raw、raw + `-max`（大小写不敏感）都映回 raw；有 `-max` 双胞胎时用 `-max`（`listedBy` 里有才算）；`req.model` 在转发前改好。
 5. **回显**：仅 2xx；`model` 归一为请求的公开 id；JSON / SSE 每条 `data:` 帧 / usage 帧 / `message.model` / `response.model`；`[DONE]` 不动；非 2xx 原样返回；改写 JSON 时删 `content-length` 与 `content-encoding`。
-6. **outlasts 是上游的**：`credits()` 里 `Math.max(0, Math.min(dated - lapsing, limit - used))`，无截止时间的包不计入；不要改回旧本地补丁的算法（会计入无截止时间包）。
-7. **上游行为不动**：0.2.90 账号导入、0.2.92/0.2.93 agent-v3 改动（图片上传、按 `task.session_id` 计费）、Trae Global 模型表照上游；本地只看 `site.id === "trae-cn"` 的分支。
-8. **同步到安装目录**：改后 `node --test`、`npm run check`、`node --check index.mjs`，再 `magpie plugin off/on` 重载，3426 实发；补丁集（`.code/magpie-runtime/plugin-patches/opencode-trae-auth/`）与 `manifest.json` 同步重切。
+6. **outlasts 照来源规则**：`credits()` 里 `Math.max(0, Math.min(dated - lapsing, limit - used))`，无截止时间的包不计入；不要改回会把无截止时间包计入的旧算法。
+7. **Trae Global 不动**：模型表与行为不精简、不改名；本地只看 `site.id === "trae-cn"` 的分支。账号导入与 agent-v3（图片上传、按 `task.session_id` 计费）照来源保留。
+8. **安装与同步**：本机从本仓库的克隆目录安装（`magpie plugin add <仓库目录>`）；改后 `node --test`、`npm run check`、`node --check index.mjs`，再 `magpie plugin off/on` 重载，3426 实发。工作区里的离线补丁记录（`.code/magpie-runtime/plugin-patches/opencode-trae-auth/trae-0.2.93-to-local.patch` 与 `manifest.json`）只是来源到本插件的离线重放记录，不是安装路径；改 `index.mjs` 时按需同步其标记。

@@ -1,5 +1,5 @@
 // Repository shape: package metadata, package name, version, scripts, files list,
-// no local paths, and the org repo URL. Reads files only.
+// no local paths, standalone plugin wording, and the org repo URL. Reads files only.
 import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync, existsSync } from "node:fs"
@@ -10,7 +10,7 @@ const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..")
 const pkg = JSON.parse(readFileSync(path.join(ROOT, "package.json"), "utf8"))
 const read = (rel) => readFileSync(path.join(ROOT, rel), "utf8")
 
-test("package.json: upstream package name, local version, author, engines, repository", () => {
+test("package.json: compatible package name, org version, author, engines, repository", () => {
   assert.equal(pkg.name, "@magpie-community/opencode-trae-auth")
   assert.match(pkg.version, /^0\.2\.93-local\.\d{8}-r\d+$/)
   assert.equal(pkg.type, "module")
@@ -21,6 +21,18 @@ test("package.json: upstream package name, local version, author, engines, repos
   assert.equal(pkg.magpie?.name, "Trae")
   assert.ok(pkg.magpie?.icon?.startsWith("data:image/svg+xml;base64,"))
   for (const s of ["test", "check", "doctor", "probe"]) assert.ok(pkg.scripts?.[s], `scripts.${s}`)
+})
+
+test("docs: standalone plugin wording, install addresses, options and quota sections", () => {
+  const readme = read("README.md")
+  for (const section of ["## 通道", "## 登录", "## 模型目录", "## 插件选项", "## 额度说明", "## 安装", "## 已知限制"]) {
+    assert.ok(readme.includes(section), section)
+  }
+  assert.ok(readme.includes("github:magpie-provider-Zey/magpie-trae-auth"))
+  assert.equal(/官方插件加|本地补丁|基于上游/.test(readme), false, "README 仍带补丁口吻")
+  for (const f of ["NOTICE.md", "PROVENANCE.md", "AGENTS.md", "CHANGELOG.md"]) {
+    assert.equal(/基于上游|fork|本地补丁/.test(read(f)), false, `${f} 仍带补丁/fork 口吻`)
+  }
 })
 
 test("repository files: LICENSE, NOTICE, PROVENANCE, ERROR-CODES, AGENTS, docs, scripts, tests, icon, upstream README", () => {

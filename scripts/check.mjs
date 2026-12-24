@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Static shape check for the Trae fork. Exit 0 only when every check passes;
-// prints CHECK_OK at the end. Reads files only; sends no request, reads no credential.
+// Static shape check for the magpie-provider-Zey Trae plugin. Exit 0 only when every check
+// passes; prints CHECK_OK at the end. Reads files only; sends no request, reads no credential.
 
 import { spawnSync } from "node:child_process"
 import { existsSync, readFileSync, readdirSync } from "node:fs"
@@ -52,8 +52,16 @@ for (const re of stale) {
   const m = readme.match(re)
   if (m) fail(`README.md 含过期文案：${m[0]}`)
 }
+for (const section of ["## 通道", "## 登录", "## 模型目录", "## 插件选项", "## 额度说明", "## 安装", "## 已知限制"]) {
+  if (!readme.includes(section)) fail(`README.md 缺章节 ${section}`)
+}
+if (/官方插件加|本地补丁|基于上游/.test(readme)) fail("README.md 仍带补丁/上游口吻")
+for (const doc of ["NOTICE.md", "PROVENANCE.md", "AGENTS.md", "CHANGELOG.md"]) {
+  if (/基于上游|fork|本地补丁/.test(read(doc))) fail(`${doc} 仍带补丁/fork 口吻`)
+}
+if (!readme.includes("github:magpie-provider-Zey/magpie-trae-auth")) fail("README.md 缺组织仓安装地址")
 
-// index.mjs markers: upstream outlasts + local public table
+// index.mjs markers: credits/outlasts rule + public table + echo
 const index = read("index.mjs")
 for (const marker of [
   "const outlasts = Math.max(0, Math.min(dated - lapsing, limit - used))",
@@ -69,7 +77,7 @@ for (const marker of [
 ]) {
   if (!index.includes(marker)) fail(`index.mjs 缺标记 ${marker}`)
 }
-if (index.includes("let outlasts = 0")) fail("index.mjs 仍有旧本地 outlasts 补丁")
+if (index.includes("let outlasts = 0")) fail("index.mjs 仍有旧 outlasts 算法")
 
 // syntax check every .mjs in the repo (not node_modules / .git)
 const targets = []
@@ -110,7 +118,7 @@ for (const [raw, pub, name] of t.TRAE_CN_KEEP) {
   if (!readme.includes("`" + pub + "`")) fail(`README.md 模型表缺 ${pub}`)
 }
 
-// config hook builds the upstream fallback table for both providers
+// config hook builds the built-in fallback table for both providers
 const cn = await mod.TraeCNAuthPlugin({ client: {} })
 const cfg = {}
 await cn.config(cfg)

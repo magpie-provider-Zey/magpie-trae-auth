@@ -1,6 +1,6 @@
-# Trae 协议事实与本地规则
+# Trae 协议事实与插件规则
 
-来源：上游 `@magpie-community/opencode-trae-auth` 0.2.93 的 `index.mjs` / `agentv3.mjs` 注释与源码（`magpie-community/plugins` `packages/trae`，commit `01c5f3ca930c`），加本仓库 2026-12-24 的本地改动。上游 `README.upstream.md` 保留原文。
+来源记录：`@magpie-community/opencode-trae-auth` 0.2.93 的 `index.mjs` / `agentv3.mjs` 注释与源码（`magpie-community/plugins` `packages/trae`，commit `01c5f3ca930c`），加上本插件（`magpie-provider-Zey/magpie-trae-auth`）自行维护的公开模型表、别名与回显规则。来源 README 原文保留在 `README.upstream.md`。
 
 ## 两个站点
 
@@ -15,7 +15,7 @@
 - 签到：`/trae/api/v2/ug/checkin_credits/status`、`/claim`；按设备计，一天一台设备只记一个账号（9074/9095）。
 - 额度：消费者账号 Credits 页 `usage`；`credits()` 汇总 `user_entitlement_pack_list`。
 
-## Credits / outlasts（上游 0.2.92 起）
+## Credits / outlasts
 
 ```js
 const outlasts = Math.max(0, Math.min(dated - lapsing, limit - used))
@@ -25,9 +25,9 @@ const outlasts = Math.max(0, Math.min(dated - lapsing, limit - used))
 - `lapsing`：最早到期那批的剩余；`until` 是它。
 - **没有截止时间的包不计入 outlasts**（同 WorkBuddy 规则），`until` 也只看有截止时间的包。
 - 窗口在 `runsOut` 旁按需附 `outlasts`（`round(c.outlasts) > 0` 才写）。
-- 本地没有 outlasts 改动（旧 0.2.89 补丁会把无截止时间的包计入，已随上游升级退役）。
+- 本插件没有 outlasts 改动，照来源 0.2.93 的规则。
 
-## Trae CN 公开模型表（本地）
+## Trae CN 公开模型表
 
 `index.mjs` 的 `TRAE_CN_KEEP` 22 条，按 `[raw config_name, 公开 id, 显示名]`；`provider.models` 只把 Trae 目录里列出（`listed[raw]` 或 `listed[raw + "-max"]`，优先 `-max`）的条目变成公开表：
 
@@ -36,11 +36,11 @@ const outlasts = Math.max(0, Math.min(dated - lapsing, limit - used))
 - `limit.context`：≥ 1,000,000 写 1,000,000，不写 `tag`；< 1M 保留真实值并写 `tag = round(ctx/1000) + "K"`；未知跳过。
 - 请求侧 `loader.fetch`：`traeCnKeepOf(req.model)` 认公开 id、raw、raw + `-max`（大小写不敏感），命中后 `req.model` 换成 `listedBy` 有的 `raw + "-max"` 或 `raw`，并记下 `publicModel` 供回显。
 - 回显 `traeEchoPublic(response, publicModel)`：仅 2xx；`content-type` 含 `event-stream` 时逐行改写 `data:` JSON 的 `model`（`[DONE]` 不动）；含 `json` 时整包解析改写；改 `message.model` / `response.model`；删 `content-length`（JSON 改写另删 `content-encoding`）；非 2xx 原样返回。
-- 纯函数经 `__traeLocalTest` 导出给离线测试；上游 `_internal` 导出（`credits` 等）照旧。
+- 纯函数经 `__traeLocalTest` 导出给离线测试；`_internal` 导出（`credits` 等）照旧。
 
 ## 错误与状态
 
 - 401 / 1001 / 20101 / 429 等见 `ERROR-CODES.md`。
 - `X-Magpie-Sign-In`：`expired`（登录被拒）、`kept`（仍有效）、`renewed`（本轮续期过）。
 - 4011 长时间连续（`REFUSED_LONG` 30 分钟或首请求前空闲够长）时错误文案改为「不是短限流」并带 `Retry-After: 1800`；4008 且账号积分页同日已空时给 `resets_at` 下一个北京时间 0 点。
-- 本地 bug 修复：无（错误层照上游）；本地只加了模型表/别名/回显。
+- 错误层照来源实现；本插件只加了模型表、别名与回显。

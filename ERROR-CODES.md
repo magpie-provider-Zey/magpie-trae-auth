@@ -28,11 +28,11 @@
 | 4245 | 企业控制台拒绝聊天 |
 | 9074 / 9095 | 签到：本设备今日不可签 / 已签（`ineligible`，不是失败） |
 
-## 本地回显与模型表
+## 回显与模型表
 
 - 模型表：Trae CN 目录里不在 `TRAE_CN_KEEP` 的条目不出现在 `provider.models`；请求这些旧 id 仍是别名（若在 kept 表里）。
 - 回显：2xx 响应的 `model` 一定是本次请求的公开 id；非 2xx 不改写。
 
 ## 脱敏
 
-上游 `index.mjs` 的错误文案不打印令牌；`docs/protocol.md` 与测试不写入真实账号、uid 或令牌。`tests/` 只用假令牌（`jwt-1` 等）。
+`index.mjs` 的错误文案不打印令牌；`docs/protocol.md` 与测试不写入真实账号、uid 或令牌。`tests/` 只用假令牌（`jwt-1` 等）。
