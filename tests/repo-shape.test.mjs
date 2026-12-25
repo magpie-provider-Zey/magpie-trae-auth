@@ -39,7 +39,7 @@ test("repository files: LICENSE, NOTICE, PROVENANCE, ERROR-CODES, AGENTS, docs, 
   for (const f of ["LICENSE", "NOTICE.md", "PROVENANCE.md", "ERROR-CODES.md", "AGENTS.md", "CHANGELOG.md", "README.md", "README.upstream.md", "registry-entry.json", "assets/icon.svg", "docs/protocol.md", "scripts/check.mjs", "scripts/doctor.mjs", "scripts/probe-live.mjs"]) {
     assert.ok(existsSync(path.join(ROOT, f)), f)
   }
-  for (const f of ["index.mjs", "agentv3.mjs", "opencode.mjs", "opencode2.mjs", "README.upstream.md"]) assert.ok(pkg.files?.includes(f), `files ${f}`)
+  for (const f of ["index.mjs", "agentv3.mjs", "agentv5.mjs", "opencode.mjs", "opencode2.mjs", "README.upstream.md"]) assert.ok(pkg.files?.includes(f), `files ${f}`)
   for (const d of ["assets", "docs", "scripts", "tests"]) assert.ok(pkg.files?.includes(d), `files ${d}`)
 })
 
@@ -54,7 +54,7 @@ test("README: centered local logo, no dates or test counts, all 22 public ids li
 })
 
 test("no machine-local paths or credentials in tracked text files", () => {
-  const files = ["package.json", "README.md", "CHANGELOG.md", "NOTICE.md", "PROVENANCE.md", "ERROR-CODES.md", "AGENTS.md", "docs/protocol.md", "scripts/check.mjs", "scripts/doctor.mjs", "scripts/probe-live.mjs", "index.mjs", "opencode.mjs", "opencode2.mjs"]
+  const files = ["package.json", "README.md", "CHANGELOG.md", "NOTICE.md", "PROVENANCE.md", "ERROR-CODES.md", "AGENTS.md", "docs/protocol.md", "scripts/check.mjs", "scripts/doctor.mjs", "scripts/probe-live.mjs", "index.mjs", "agentv5.mjs", "opencode.mjs", "opencode2.mjs"]
   for (const f of files) {
     const text = read(f)
     assert.ok(!/C:\\Users\\|C:\/Users\/|E:\\Claude|E:\/Claude/.test(text), `${f} 含本机路径`)

@@ -27,7 +27,7 @@ if (typeof pkg.magpie?.icon !== "string" || !pkg.magpie.icon.startsWith("data:im
 for (const s of ["test", "check", "doctor", "probe"]) if (!pkg.scripts?.[s]) fail(`缺 scripts.${s}`)
 
 const mustFiles = [
-  "index.mjs", "agentv3.mjs", "opencode.mjs", "opencode2.mjs", "assets/icon.svg", "docs/protocol.md",
+  "index.mjs", "agentv3.mjs", "agentv5.mjs", "opencode.mjs", "opencode2.mjs", "assets/icon.svg", "docs/protocol.md",
   "scripts/check.mjs", "scripts/doctor.mjs", "scripts/probe-live.mjs", "tests", "README.md", "README.upstream.md",
   "CHANGELOG.md", "NOTICE.md", "PROVENANCE.md", "ERROR-CODES.md", "AGENTS.md", "LICENSE", "registry-entry.json",
 ]

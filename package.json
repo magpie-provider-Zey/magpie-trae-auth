@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-trae-auth",
-  "version": "0.2.93-local.20261224-r2",
+  "version": "0.2.93-local.20261226-r1",
   "description": "Trae CN (trae.cn) and Trae Global (trae.ai) provider plugin for magpie — browser sign-in, slim 22-model public table for Trae CN with clean ids, 1M/K context limits and normalized model echo",
   "type": "module",
   "main": "./opencode.mjs",
@@ -10,6 +10,7 @@
   "files": [
     "index.mjs",
     "agentv3.mjs",
+    "agentv5.mjs",
     "opencode.mjs",
     "opencode2.mjs",
     "assets",

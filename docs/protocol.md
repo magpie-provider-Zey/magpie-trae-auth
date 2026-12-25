@@ -10,7 +10,7 @@
 | `trae-global` | `https://www.trae.ai` | `https://growsg-normal.trae.ai` | `https://coresg-normal.trae.ai`（SG）/ `https://coreva-normal.trae.ai`（US） | `api-sg-central.trae.ai` / `api-us-east.trae.ai`（用量）、`console.enterprise.trae.ai` |
 
 - 授权页把浏览器回调到 `127.0.0.1`，带回 Cloud-IDE-JWT 与 refresh token；refresh token 在 `/cloudide/api/v3/trae/oauth/ExchangeToken` 换新 JWT。续期也会用设备绑定的 `/trae/api/v3/oauth/ExchangeToken`（P-256 DeviceProof）。
-- 对话：`POST /api/agent/v3/llm_utils_chat`（SSE）；账号被 4011 拒绝时改走 `POST /api/agent/v3/create_agent_task`（`agentv3.mjs`，请求体 AES-256-GCM 加密，图片先 `uploadImage`，按 `task.session_id` 读结算 `turnBilling`）。
+- 对话：`POST /api/agent/v3/llm_utils_chat`（SSE）；账号被 4011 拒绝时改走 `POST /api/agent/v3/create_agent_task`（`agentv3.mjs`，请求体 AES-256-GCM 加密，图片先 `uploadImage`，按 `task.session_id` 读结算 `turnBilling`）；也被 4011 拒绝时再用 `POST /api/agent/v5/generate`（`agentv5.mjs`，明文 JSON + `X-Harness: true`；工具放 `run_context.capabilities` 的 `mcp_client_*`；SSE 事件 `context_config` / `history` / `metadata` / `reasoning_delta` / `output_text_delta` / `tool_call_delta` / `token_usage` / `request_completion` / `error`）。v5 成功一次后该账号 1 小时（`V5_HOLD`）内优先走 v5；默认 `solo_agent_lite`，`glm-5v-turbo`、`doubao-seed-2.2-turbo` 带工具时用 `solo_agent`，HTTP 400/500 改 `solo_agent` 重试一次；整轮只回 `ToolSearch` / `DeferExecuteTool` 时带 `context_id`、`history_id_list`、`tool_results` 在同一会话续问（最多 2 轮）。
 - 模型列表：`POST /api/ide/v1/batch_get_detail_param`（备 `/api/ide/v1/get_detail_param`），按 `onPlan` 与账号被拒记录过滤；Trae CN 3.4.x IDE 的 `builder_v3`/`builder` 也问。
 - 签到：`/trae/api/v2/ug/checkin_credits/status`、`/claim`；按设备计，一天一台设备只记一个账号（9074/9095）。
 - 额度：消费者账号 Credits 页 `usage`；`credits()` 汇总 `user_entitlement_pack_list`。
@@ -43,4 +43,5 @@ const outlasts = Math.max(0, Math.min(dated - lapsing, limit - used))
 - 401 / 1001 / 20101 / 429 等见 `ERROR-CODES.md`。
 - `X-Magpie-Sign-In`：`expired`（登录被拒）、`kept`（仍有效）、`renewed`（本轮续期过）。
 - 4011 长时间连续（`REFUSED_LONG` 30 分钟或首请求前空闲够长）时错误文案改为「不是短限流」并带 `Retry-After: 1800`；4008 且账号积分页同日已空时给 `resets_at` 下一个北京时间 0 点。
+- v5 generate 有明确拒绝时（HTTP 4xx/5xx 或流内 `error`）直接返回它自己的错误（上游 500 记 502，带 `asked of Trae CN's v5 generate channel as <model>`），不落回 4011 的 429。
 - 错误层照来源实现；本插件只加了模型表、别名与回显。

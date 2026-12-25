@@ -14,6 +14,7 @@
 | 登录续期失败但刷新令牌仍在 | 401 | `X-Magpie-Sign-In: expired` 只在确有拒绝时加；续期保留旧令牌时是 `kept` |
 | 企业席位控制台拒绝聊天（4245） | — | 自动改用消费者网关重问一次；不再拒绝时恢复控制台 |
 | 4011 长时间拒绝（同上） | 429 | 文案说明 Trae 自家 App 同账号仍可用、重登无效（plugins#2409）；`Retry-After: 1800` |
+| Trae CN v5 generate 被拒（HTTP 4xx/5xx 非流式，或流内 `error` 事件） | 上游 500 记 502，其余原状态 | `<realm>: <message> (code <code>); asked of Trae CN's v5 generate channel as <model>`；流内错误在 SSE 里是 error 块；不再落回 4011 的 429 |
 
 ## Trae 业务码速查
 
@@ -26,6 +27,7 @@
 | 4011 | Trae CN 限流文案，但常是账号级长时间拒绝（`REFUSED`） |
 | 4027 | 工具调用 schema 被拒 |
 | 4245 | 企业控制台拒绝聊天 |
+| 5900000 | Trae CN v5 generate 通用失败（`V5 request failed`）：模型在该通道不可用或该 agent 类型不接受 |
 | 9074 / 9095 | 签到：本设备今日不可签 / 已签（`ineligible`，不是失败） |
 
 ## 回显与模型表

@@ -13,6 +13,7 @@ import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomU
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { v5AgentType, v5Body, v5ContinuationBody, v5Conv, v5Headers, v5Parts, V5_PATH } from "./agentv5.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
 import { dirname, join } from "node:path"
@@ -829,6 +830,10 @@ const taskRefusedRequest = (w, site) =>
 // whose agent task answered instead chats on the task before
 // llm_utils_chat is asked first again
 const V3_HOLD = 60 * 60 * 1000
+// V5_HOLD is how long an account whose llm_utils_chat and agent task both
+// answered 4011 (HTTP 403 access_rejected) and whose v5 generate channel
+// answered instead chats on v5 before the older channels are asked first
+const V5_HOLD = 60 * 60 * 1000
 // UPLOAD_WAIT is how long the images of a turn have to go up before the
 // agent task is asked (agentv3.mjs)
 const UPLOAD_WAIT = 30_000
@@ -5498,6 +5503,11 @@ const makePlugin = (site) => async ({ client }) => {
   // its chats go to the task first, and llm_utils_chat is asked again
   // after, in case Trae lets it chat there again.
   const onV3 = new Map()
+  // onV5: when an account's v5 generate channel (agentv5.mjs) last answered
+  // after llm_utils_chat and the agent task refused it with 4011. For
+  // V5_HOLD from then its chats go to v5 first; a v5 failure drops the hold
+  // and the older channels are asked as before.
+  const onV5 = new Map()
   // the chat function whose model list has each model, and the __dev
   // model it names there
   const listedBy = new Map()
@@ -6723,6 +6733,121 @@ const makePlugin = (site) => async ({ client }) => {
               out.headers.set("X-Magpie-Sign-In", "renewed")
               return await traeEchoPublic(out, publicModel)
             }
+            // Trae CN's v5 generate channel (agentv5.mjs): asked when both
+            // llm_utils_chat and the v3 agent task refused with 4011 (HTTP 403
+            // access_rejected [U002]), or first while an account it answered
+            // is held. Its body is plain JSON with X-Harness: true.
+            let triedV5 = false
+            const askV5 = async () => {
+              triedV5 = true
+              const dev = chatDevice(a, site)
+              const rid = randomUUID()
+              const url = site.hosts.api + V5_PATH
+              const say = (what) => {
+                if (traeDebug()) console.error(`trae debug: request ${rid} (v5 generate, ${v3Model}) ${what}`)
+              }
+              const flat = flatten(req.messages, { sees })
+              if (!flat) return null
+              const up = AbortSignal.any([ac.signal, AbortSignal.timeout(UPLOAD_WAIT)])
+              let imageIds
+              try {
+                imageIds = await Promise.all(flat.images.map((image) => uploadImage(dev, site, image, { signal: up })))
+              } catch (e) {
+                if (ac.signal.aborted) throw e
+                say(`not asked, an image wasn't uploaded (${e?.message ?? e})`)
+                return null
+              }
+              const v5Args = { conv: v5Conv(session), effort: effortOf(levels, req.reasoning_effort ?? req.reasoningEffort) || "", flat, imageIds }
+              const v5ToolsArr = Array.isArray(req.tools) ? req.tools : []
+              let body = v5Body(req, dev, v3Model, { ...v5Args, agentType: v5AgentType(v3Model, v5ToolsArr.length > 0) })
+              if (!body) return null
+              const partOpts = { tokensOf, callId, offered: offeredOf(req), debug: traeDebug() }
+              // a turn that only called Trae's own tool loader (ToolSearch /
+              // DeferExecuteTool) is asked on in the same v5 context with the
+              // loader's call answered, up to two rounds
+              const continuation = async ({ contextId, historyIds, loaders, hops = 1 }) => {
+                const body2 = v5ContinuationBody(body, { contextId, historyIds, loaders })
+                let ask2
+                try {
+                  ask2 = await askTrae(url, { method: "POST", headers: v5Headers(dev, site), body: JSON.stringify(body2), signal: ac.signal }, { signal: ac.signal, note: rid, open: (b) => v5Parts(sse(b), v5ToolsArr, { ...partOpts, continuation, hops: hops - 1 }) })
+                } catch (e) {
+                  if (ac.signal.aborted) throw e
+                  say(`continuation not answered (${e?.message ?? e})`)
+                  return null
+                }
+                if (!ask2.it) {
+                  const text2 = await ask2.res.text().catch(() => "")
+                  const e2 = errorOf(text2)
+                  say(`continuation refused ${ask2.res.status} code=${e2.code} message=${JSON.stringify(e2.message || text2.trim().slice(0, 200))}`)
+                  return null
+                }
+                if (ask2.held.some((p) => p.error)) {
+                  ask2.it.return?.()
+                  ask2.res.body?.cancel?.().catch(() => {})
+                  return null
+                }
+                if (ask2.done) {
+                  const held = ask2.held
+                  return (async function* () { yield* held })()
+                }
+                return chain(ask2.held, ask2.it)
+              }
+              const openV5 = (bodyObj) => askTrae(url, { method: "POST", headers: v5Headers(dev, site), body: JSON.stringify(bodyObj), signal: ac.signal }, { signal: ac.signal, note: rid, open: (b) => v5Parts(sse(b), v5ToolsArr, { ...partOpts, continuation, hops: 2 }) })
+              let ask
+              try {
+                ask = await openV5(body)
+              } catch (e) {
+                if (ac.signal.aborted) throw e
+                say(`not answered (${e?.message ?? e})`)
+                return null
+              }
+              // some models (doubao-seed-2.2-turbo, deepseek-v4.1-flash-1214,
+              // qwen3.8-flash) answered HTTP 500 code 5900000 "V5 request
+              // failed" as solo_agent_lite: solo_agent is asked once
+              if (!ask.it && !ask.res.ok && (ask.res.status === 400 || ask.res.status === 500)) {
+                const alt = v5Body(req, dev, v3Model, { ...v5Args, agentType: "solo_agent" })
+                if (alt) {
+                  say(`refused ${ask.res.status} as solo_agent_lite; asking as solo_agent`)
+                  await ask.res.body?.cancel?.().catch(() => {})
+                  try {
+                    const askAlt = await openV5(alt)
+                    if (askAlt.it || askAlt.res.ok) {
+                      ask = askAlt
+                      body = alt
+                    }
+                  } catch (e) {
+                    if (ac.signal.aborted) throw e
+                    say(`solo_agent not answered (${e?.message ?? e})`)
+                  }
+                }
+              }
+              const res = ask.res
+              if (!ask.it) {
+                const text = await res.text().catch(() => "")
+                const e = errorOf(text)
+                const why5 = e.message || text.trim().slice(0, 300) || statusLine(res.status)
+                say(`refused ${res.status} code=${e.code} message=${JSON.stringify(why5)}`)
+                return failure(site, res.status >= 500 ? 502 : res.status, e.code, why5, `asked of Trae CN's v5 generate channel as ${v3Model}`)
+              }
+              const err = ask.held.find((p) => p.error)
+              if (err) {
+                ask.it.return?.()
+                res.body?.cancel?.().catch(() => {})
+                say(`refused in the stream code=${err.code} message=${JSON.stringify(err.error)}`)
+                return failure(site, 502, err.code, err.error)
+              }
+              say("answered")
+              const answer = ask.done ? ask.held : chain(ask.held, ask.it)
+              const out = await openai(req, traeDebug() ? debugEnd(rid, answer, 0, 0) : answer, () => ac.abort(), site, 0, 0)
+              out.headers.set("X-Magpie-Sign-In", "renewed")
+              return await traeEchoPublic(out, publicModel)
+            }
+            if (v3able && Date.now() - (onV5.get(who) ?? -Infinity) < V5_HOLD) {
+              const out = await askV5()
+              if (out?.ok) return out
+              onV5.delete(who)
+              if (out) return out
+            }
             if (v3able && Date.now() - (onV3.get(who) ?? -Infinity) < V3_HOLD) {
               const out = await askV3()
               if (out?.ok) return out
@@ -6908,6 +7033,17 @@ const makePlugin = (site) => async ({ client }) => {
                 refusals.delete(who)
                 return out
               }
+            }
+            if (v3able && !triedV5 && why && REFUSED.includes(why.code)) {
+              // llm_utils_chat and the agent task both refused with 4011:
+              // Trae CN's v5 generate channel may still answer this account
+              const out = await askV5()
+              if (out?.ok) {
+                onV5.set(who, Date.now())
+                refusals.delete(who)
+                return out
+              }
+              if (out) return out
             }
             if (why?.plan != null && last.status !== 401) {
               // the model this plan doesn't have: kept out of this account's

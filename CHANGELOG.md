@@ -1,5 +1,20 @@
 # CHANGELOG
 
+## 0.2.93-local.20261226-r1 — Trae CN v5 generate 通道（`llm_utils_chat` 与 agent 任务都被 4011 拒绝后的第三路）
+
+- 背景：Trae CN 自 2026-12-21 起对部分个人账号把 `/api/agent/v3/llm_utils_chat` 与 agent 任务 `/api/agent/v3/create_agent_task` 都回 HTTP 403 `{"code":4011,"message":"access_rejected [U002]"}`（额度页与模型列表正常，重登换设备后仍一样）。
+- 新通道：`agentv5.mjs` + `index.mjs` 接入 `POST /api/agent/v5/generate`（`X-Harness: true`，明文 JSON 请求体：`turn` 会话 id、`input.user_message.messages`、`run_context.agent{agent_type, config_name, model_name}`、`run_context.base_render_context.raw_rules`（系统提示）、`run_context.capabilities`（请求工具以 `mcp_client_<safe>` 挂载））。请求与事件形状参照 `shuishuipingan/trae2api-hub` 的 `trae_v5.py`（MIT）与本机实测。
+- 选择顺序：4011 兜底时先试 `llm_utils_chat`、agent 任务，两者都 4011 再试 v5；v5 成功一次后该账号 `V5_HOLD`（1 小时）内优先走 v5，失败即取消优先。v5 有明确拒绝时把它自己的错误交给调用方，不再落回 4011 的 429 重试。
+- agent 类型：默认 `solo_agent_lite`；`glm-5v-turbo`、`doubao-seed-2.2-turbo` 带工具时用 `solo_agent`（`v5AgentType`）；HTTP 400/500 时改 `solo_agent` 重试一次。
+- 工具：`v5Tools` 把 OpenAI 工具转成 `available_tool_list` / `mcp_tool_names` / `mcp_tools`（server `client`，名字安全化与冲突后缀，>48 截断带 sha1）；回包 `mcp_client_*`、裸名或 `run_mcp` 信封都还原成请求声明的工具名；`v5Parts` 读 `reasoning_delta` / `output_text_delta` / `tool_call_delta`（含按 key 拼接的 JSON 片段合并）/ `token_usage` / `request_completion` / `error`。
+- 内部加载器续跑：模型在 v5 上可能只回 `ToolSearch` / `DeferExecuteTool` 而不给正文；若整轮没有正文、只有这类加载器调用，带 `context_id`、`history_id_list` 与 `tool_results`（`No internal record available…`）在同一 v5 会话续问最多 2 轮（`v5ContinuationBody`）。
+- 版本：`0.2.93-local.20261226-r1`；`package.json` 的 `files`、`scripts/check.mjs` 的必需文件、`tests/repo-shape.test.mjs` 都加入 `agentv5.mjs`。
+- 测试：新增 `tests/agentv5.test.mjs`（13 个）：头部、工具映射、agent 类型选择、请求体、事件解析、参数片段合并、`run_mcp` 解包、错误分支、加载器续跑、续跑请求体。
+
+验证：`node --test` 29 个全过；`node scripts/check.mjs` CHECK_OK；经 3426 实发 `trae-cn/kimi-k3.2-flash` 非流式 200 正文正确、流式 200（finish=stop），`trae-cn/glm-5.3`、`minimax-m4`、`deepseek-v4.1-flash-1214` 纯文本 200，`trae-cn/kimi-k3.2-flash` 带工具返回 `get_weather`（finish=tool_calls、参数合法），`deepseek-v4.1-flash-1214` 带工具在约 4 秒回明确错误（不再 38 秒 429）；直连 v5 探测 22 个公开模型中 19 个带工具可用（17 个 `solo_agent_lite` + `glm-5v-turbo`、`doubao-seed-2.2-turbo` 走 `solo_agent`）。
+
+未验证：`glm-5v-turbo`、`doubao-seed-2.2-turbo` 未在 magpie 勾选，只直连 v5 验证、未过 3426；`qwen3-coder` 在 v5 回 500（magpie 未勾选，只直连验证）；`deepseek-v4.1-flash-1214`、`qwen3.8-flash` 带工具在 v5 上不挂调用方工具（上游只放行 `ToolSearch`），只能纯文本；图片上传走 v5（`image_id`）未实发；多轮会话续跑（`context_id` + 非空 `history_id_list`）未实发，每轮按全新会话整段重发；`reasoning_effort` 在 v5 上的实际效果未对比。
+
 ## 0.2.93-local.20261224-r2 — 独立插件定位（`magpie-provider-Zey/magpie-trae-auth`，默认分支 `feat/trae-0.2.93-local`）
 
 - 定位：本插件是 `magpie-provider-Zey` 组织下独立维护的完整插件（独立仓库、独立分支、可独立安装）；`magpie-community/plugins` 的 `packages/trae` 0.2.93（`@magpie-community/opencode-trae-auth`，commit `01c5f3ca930c`）只作为来源记录。安装改为直接从本仓库（`github:magpie-provider-Zey/magpie-trae-auth` 或本地克隆目录），不再经过 npm 包与补丁重放。
