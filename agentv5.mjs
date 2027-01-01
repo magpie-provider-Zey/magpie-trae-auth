@@ -20,7 +20,7 @@
 // else Trae's agent might call by its own name.
 
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { declaredCall, offeredOf, turnUsage } from "./agentv3.mjs"
+import { declaredCall, offeredOf, textGate, turnUsage } from "./agentv3.mjs"
 
 export const V5_PATH = "/api/agent/v5/generate"
 // the client build the working capture names (Trae CN 3.4.x)
@@ -145,6 +145,9 @@ export function v5Body(req, a, model, { conv = "", effort = "", flat = null, ima
   if (flat.system) rules.push({ file_path: "SYSTEM_INSTRUCTIONS.md", content: flat.system, rule_type: "always_apply" })
   if (agentType !== "solo_agent_lite" && tools.caps) {
     rules.push({ file_path: "TOOL_ROUTING.md", content: "Never call ExperienceRecall. Always call the provided MCP tools directly.", rule_type: "always_apply" })
+  }
+  if (tools.caps) {
+    rules.push({ file_path: "TOOL_CALLS.md", content: "Always call a tool through the tool call itself. Never write a tool call as plain text in your reply.", rule_type: "always_apply" })
   }
   if (rules.length) run_context.base_render_context = { raw_rules: rules }
   if (tools.caps) run_context.capabilities = tools.caps
@@ -296,6 +299,8 @@ async function* v5PartsInner(events, tools, { tokensOf, callId, offered, seen, c
   let text = false
   let contextId = ""
   const historyIds = []
+  const offeredNames = new Set((Array.isArray(offered) ? offered : []).map((f) => String(f?.name ?? f?.function?.name ?? "").trim()).filter(Boolean))
+  const gate = textGate(offeredNames)
   for await (const { event, data } of events) {
     if (data === "[DONE]") {
       seen?.add("DONE")
@@ -316,8 +321,11 @@ async function* v5PartsInner(events, tools, { tokensOf, callId, offered, seen, c
     }
     if (ev === "output_text_delta") {
       if (typeof d.delta === "string" && d.delta) {
-        if (d.delta.trim()) text = true
-        yield { text: d.delta }
+        const out = gate.push(d.delta)
+        if (out) {
+          if (out.trim()) text = true
+          yield { text: out }
+        }
       }
       continue
     }
@@ -376,6 +384,11 @@ async function* v5PartsInner(events, tools, { tokensOf, callId, offered, seen, c
     yield { error: "Trae's v5 channel ended before its turn did", code: null }
     return
   }
+  const held = gate.finish()
+  if (held.text) {
+    if (held.text.trim()) text = true
+    yield { text: held.text }
+  }
   const calls = []
   for (const slot of slots.values()) {
     const args = parseArgs(slot.pieces.join(""))
@@ -402,6 +415,7 @@ async function* v5PartsInner(events, tools, { tokensOf, callId, offered, seen, c
     }
     calls.push({ id: slot.id || callId(), name, args: a })
   }
+  for (const w of held.calls) calls.push({ id: callId(), name: w.name, args: w.args })
   // a remote-agent turn that only called the cloud agent's own tool loader
   // said nothing yet: ask the same context on with the loader's result
   const loaderOnly =

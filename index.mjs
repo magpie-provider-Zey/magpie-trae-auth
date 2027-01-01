@@ -12,7 +12,7 @@
 import { createDecipheriv, createHash, generateKeyPairSync, randomBytes, randomUUID, randomInt, sign } from "node:crypto"
 import { linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { flatten, offeredOf, seal, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
+import { flatten, offeredOf, seal, textGate, uploadImage, v3Body, v3Headers, v3Parts, V3_PATH } from "./agentv3.mjs"
 import { v5AgentType, v5Body, v5ContinuationBody, v5Conv, v5Headers, v5Parts, V5_PATH } from "./agentv5.mjs"
 import { createServer, STATUS_CODES } from "node:http"
 import { homedir, release, version as osVersion } from "node:os"
@@ -4445,6 +4445,10 @@ async function* parts(events, tools = []) {
   const tt = new TextTools(tools)
   const nc = new NativeCalls()
   const th = new Thoughts()
+  // writtenGate rescues a tool call the model wrote into its text in the
+  // bracket shapes the flattened v3/v5 channels replay history in (the
+  // _mentions in agentv3.mjs), the way TextTools does for tag-shaped ones
+  const writtenGate = textGate(new Set(tools.map((t) => String(t?.function?.name ?? t?.name ?? "").trim()).filter(Boolean)))
   const call = (c) => {
     const name = toolNamed(c.name, tools)
     return { call: { ...c, name, arguments: unwrapped(c.arguments, name, tools) } }
@@ -4505,7 +4509,10 @@ async function* parts(events, tools = []) {
         const r = tt.push(text)
         const t = r.reasoning && th.add(r.reasoning)
         if (t) yield { reasoning: t }
-        if (r.text) yield { text: r.text }
+        if (r.text) {
+          const w = writtenGate.push(r.text)
+          if (w) yield { text: w }
+        }
         for (const c of r.calls) yield call({ ...c, id: callId() })
         if (r.error) {
           yield { error: r.error, code: null }
@@ -4520,12 +4527,18 @@ async function* parts(events, tools = []) {
     const r = tt.push("", true)
     const t = r.reasoning && th.add(r.reasoning)
     if (t) yield { reasoning: t }
-    if (r.text) yield { text: r.text }
+    if (r.text) {
+      const w = writtenGate.push(r.text)
+      if (w) yield { text: w }
+    }
     for (const c of r.calls) yield call({ ...c, id: callId() })
     if (r.error) {
       yield { error: r.error, code: null }
       return
     }
+    const held = writtenGate.finish()
+    if (held.text) yield { text: held.text }
+    for (const c of held.calls) yield call({ ...c, id: callId() })
     for (const c of nc.take(tools)) yield call(c)
     if (finish) yield { finish }
   } finally {

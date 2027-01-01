@@ -31,6 +31,7 @@
 | `trae-global` | Trae 国际版（trae.ai） | `growsg-normal.trae.ai`（登录）、`coresg-normal.trae.ai`（SG 模型）/ `coreva-normal.trae.ai`（US 模型）、`api-sg-central.trae.ai` / `api-us-east.trae.ai`（用量） |
 
 - 对话走 IDE agent 的 `/api/agent/v3/llm_utils_chat`（Trae 自己的 SSE 事件）；Trae CN 的账号被 `llm_utils_chat` 以 4011 拒绝时，改用 agent-v3 任务 `/api/agent/v3/create_agent_task`（`agentv3.mjs`，请求体 AES-256-GCM 加密，图片先上传）；任务也被 4011 拒绝时再用 v5 generate `/api/agent/v5/generate`（`agentv5.mjs`，明文 JSON、`X-Harness: true`、工具以 MCP capabilities 挂载），成功一次后该账号 1 小时内优先走 v5。
+- 这三条通道的历史都是把旧工具调用回放成文字；模型在长会话里会照着把新调用也写进正文。插件在 v3、v5 和普通对话的解析里会把这些写出来的调用（`[earlier tool call] …`、`[Assistant called tool …]`、`<tool_call>`、`<invoke name=…>` 等）认回成真正的工具调用，只认请求声明过的工具，调用之后模型自己编的文字丢弃；反引号或代码块里的示例保持原样。
 - 模型列表来自账号自己的 `/api/ide/v1/batch_get_detail_param`（失败时用 `/api/ide/v1/get_detail_param`），按套餐过滤；Trae CN 3.4.x IDE 的 `builder_v3` / `builder` 列表也会问一次。
 - 每日签到走 `/trae/api/v2/ug/checkin_credits/status` 与 `/claim`，只读看签到卡片；签到归属看设备，同一台机器一天只有第一个签到的账号能拿。
 - 额度/积分：消费者账号读 Credits 页（`credits()`），企业席位读控制台用量。
@@ -138,19 +139,20 @@ npm run probe    # 默认 dry-run；--live 才读 3426 shim /v1/models
 - 宿主 shim 会把响应的 `model` 统一写成请求的字符串，所以回显归一在那种入口看不出差别；它由 `tests/` 的离线断言和 `index.mjs` 证明。
 - 企业席位、付费套餐的模型可见性按控制台接口的形状实现，未在全部套餐上验证。
 - 协议、端点与业务码可能随 Trae 客户端升级变化（完整列表见 [ERROR-CODES.md](ERROR-CODES.md) 与 [docs/protocol.md](docs/protocol.md)）。
+- 正文里写出来的工具调用救回只认请求声明过的工具，且调用之后的文字会丢弃（模型通常在后面自己编结果）；不是调用就按原文放行。
 
 ## 目录结构
 
 | 路径 | 内容 |
 |---|---|
 | `index.mjs` | 插件主体：钩子、登录、模型列表、对话转发、credits/outlasts、checkin、公开模型表与回显归一 |
-| `agentv3.mjs` | Trae CN agent-v3 任务：请求体加密、图片上传、SSE 事件转 parts |
+| `agentv3.mjs` | Trae CN agent-v3 任务：请求体加密、图片上传、SSE 事件转 parts、文字伪工具调用救回 |
 | `agentv5.mjs` | Trae CN v5 generate 通道：明文请求体、头部、工具 capabilities、SSE 事件与内部加载器续跑 |
 | `opencode.mjs` / `opencode2.mjs` | OpenCode 1.x / 2.x 入口 |
 | `assets/icon.svg` | 插件图标（与 `package.json` 的 data URI 同源） |
 | `docs/protocol.md` | 端点、模型列表、错误码与 credits 规则 |
 | `scripts/` | `check.mjs`、`doctor.mjs`、`probe-live.mjs` |
-| `tests/` | 离线测试（公开模型表、上下文、回显、credits/outlasts 规则、v5 通道） |
+| `tests/` | 离线测试（公开模型表、上下文、回显、credits/outlasts 规则、v5 通道、文字伪工具调用救回） |
 | `README.upstream.md` | 上游 README 原样存档 |
 
 ## 许可

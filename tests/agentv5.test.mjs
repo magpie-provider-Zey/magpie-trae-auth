@@ -108,9 +108,11 @@ test("v5Body: plain JSON body named by the model, solo_agent_lite by default, sy
   assert.match(body.turn.agent_run_id, /^[0-9a-f-]{36}$/)
   assert.deepEqual(body.input.user_message.messages, [{ type: "text", text_content: flat.prompt }])
   assert.deepEqual(body.run_context.agent, { agent_type: "solo_agent_lite", config_name: "kimi-k3.2-flash", model_name: "kimi-k3.2-flash" })
-  assert.equal(body.run_context.base_render_context.raw_rules.length, 1)
+  assert.equal(body.run_context.base_render_context.raw_rules.length, 2)
   assert.equal(body.run_context.base_render_context.raw_rules[0].file_path, "SYSTEM_INSTRUCTIONS.md")
   assert.equal(body.run_context.base_render_context.raw_rules[0].content, "Be brief.")
+  assert.equal(body.run_context.base_render_context.raw_rules[1].file_path, "TOOL_CALLS.md")
+  assert.match(body.run_context.base_render_context.raw_rules[1].content, /never write a tool call as plain text/i)
   assert.ok(body.run_context.capabilities)
   assert.ok(!JSON.stringify(body).includes("seal"), "body is plain JSON, not sealed")
 })
@@ -245,4 +247,32 @@ test("v5ContinuationBody: same turn ids, context and history, the loader answere
   assert.deepEqual(body.input.tool_results.results, [
     { tool_call_id: "call_1", tool_name: "ToolSearch", status: "success", content: V5_INTERNAL_ANSWER, output: V5_INTERNAL_ANSWER },
   ])
+})
+
+test("v5Parts: a tool call written into the reply text becomes a real call", async () => {
+  const parts = await partsOf([
+    { event: "output_text_delta", data: { delta: "查一下。\n[earlier tool call] get_weather with arguments: {\"city\":\"Shanghai\"}" } },
+    { event: "request_completion", data: { finish_reason: "stop" } },
+  ])
+  assert.equal(parts.some((p) => p.error), false)
+  const call = parts.find((p) => p.call)?.call
+  assert.ok(call)
+  assert.equal(call.name, "get_weather")
+  assert.deepEqual(JSON.parse(call.arguments), { city: "Shanghai" })
+  assert.equal(parts.find((p) => p.finish)?.finish, "tool_calls")
+  assert.equal(parts.filter((p) => p.text).map((p) => p.text).join("").trim(), "查一下。")
+})
+
+test("v5Parts: a written call split across text deltas is still rescued", async () => {
+  const parts = await partsOf([
+    { event: "output_text_delta", data: { delta: "先看 [Assist" } },
+    { event: "output_text_delta", data: { delta: "ant called tool get_weather (call_id=call_text_48) with arguments: {\"city\":\"Beijing\"}]" } },
+    { event: "request_completion", data: { finish_reason: "stop" } },
+  ])
+  const call = parts.find((p) => p.call)?.call
+  assert.ok(call)
+  assert.equal(call.name, "get_weather")
+  assert.deepEqual(JSON.parse(call.arguments), { city: "Beijing" })
+  assert.equal(parts.find((p) => p.finish)?.finish, "tool_calls")
+  assert.equal(parts.filter((p) => p.text).map((p) => p.text).join("").trim(), "先看")
 })

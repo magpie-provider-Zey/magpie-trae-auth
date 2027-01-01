@@ -44,4 +44,5 @@ const outlasts = Math.max(0, Math.min(dated - lapsing, limit - used))
 - `X-Magpie-Sign-In`：`expired`（登录被拒）、`kept`（仍有效）、`renewed`（本轮续期过）。
 - 4011 长时间连续（`REFUSED_LONG` 30 分钟或首请求前空闲够长）时错误文案改为「不是短限流」并带 `Retry-After: 1800`；4008 且账号积分页同日已空时给 `resets_at` 下一个北京时间 0 点。
 - v5 generate 有明确拒绝时（HTTP 4xx/5xx 或流内 `error`）直接返回它自己的错误（上游 500 记 502，带 `asked of Trae CN's v5 generate channel as <model>`），不落回 4011 的 429。
+- 扁平化通道（v3 任务、v5 generate、普通对话）里模型写进正文的工具调用（`[earlier tool call] …`、`[Assistant called tool …]`、`[Assistant tool_call_id=…]`、`<tool_call>`、`<invoke name=…>`，含命名空间/DSML 前缀）由 `textGate` 扣住，回合结束若是声明过的工具且参数可读就转成真正的工具调用并丢弃其后的文字，否则按正文放行；反引号或代码块里的示例不转换。
 - 错误层照来源实现；本插件只加了模型表、别名与回显。

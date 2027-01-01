@@ -186,13 +186,17 @@ export function flatten(messages, { sees = true } = {}) {
         const name = String(c?.function?.name ?? c?.name ?? "").trim()
         let args = c?.function?.arguments
         if (args && typeof args === "object") args = JSON.stringify(args)
-        out += `\n[Assistant called tool ${name} (call_id=${c?.id ?? ""}) with arguments: ${args ?? ""}]`
+        // a recorded call, worded as history rather than as a template: on
+        // 2026-12-30 deepseek-v4.1-flash-1214 copied the old
+        // "[Assistant called tool …]" line into its text reply as if it were
+        // a call, and the transcript then carried that text on
+        out += `\n[earlier tool call] ${name} with arguments: ${args ?? ""}`
       }
       blocks.push(out)
     } else if (role === "tool" || role === "function") {
       const id = String(m.tool_call_id ?? "")
       const name = String(m.name ?? names.get(id) ?? "").trim()
-      blocks.push(`Tool result (call_id=${id}${name ? ", name=" + name : ""}):\n` + said(m.content))
+      blocks.push(`[earlier tool result${name ? " of " + name : ""}]:\n` + said(m.content))
     } else blocks.push(`${role}: ${said(m.content)}`)
   }
   if (!blocks.length || lost) return null
@@ -290,7 +294,7 @@ export function toolsOf(req) {
 // the same tools, so what comes before it is the same prompt turn to turn.
 export function toolNote(names) {
   if (!names?.length) return ""
-  return `Available tools: ${names.join(", ")}.\nOnly these can be run in this conversation. Call one through run_mcp, with server_name "client" and tool_name exactly as written here. A call to any other name fails, even if an earlier turn made one.`
+  return `Available tools: ${names.join(", ")}.\nOnly these can be run in this conversation. Call one through run_mcp, with server_name "client" and tool_name exactly as written here. A call to any other name fails, even if an earlier turn made one. Always call a tool through the tool call itself, never write a tool call as plain text in your reply.`
 }
 
 // dayOf is the date and weekday in Beijing time: the rendered prompt's
@@ -413,6 +417,410 @@ export function unwrapCall(name, args, declared) {
     }
   }
   return { name: inner, args: a && typeof a === "object" && !Array.isArray(a) ? a : {} }
+}
+
+// ---------------------------------------------------------------------------
+// Tool calls a model wrote into its reply text instead of calling one. On
+// Trae CN's flattened v3/v5 channels deepseek-v4.1-flash-1214 did this in
+// long sessions (2026-12-30, 2027-01-01): it copied the shape flatten()
+// replays history in, or wrote invoke / tool_call tags as plain text; the
+// agent got them as text, ran nothing, and the GUI showed the raw call.
+// magpie's own gateway rescues the same thing the same way
+// (internal/gateway/textcalls.go); on these channels the plugin is the
+// gateway.
+
+// the fixed spellings a written call opens with
+const TEXT_CALL_MARKS = ["[Assistant called tool ", "[earlier tool call]", "[Assistant tool_call_id=", "<tool_call>"]
+// a call tag's prefix: DSML pipes (DeepSeek) or a namespace (minimax:, atem:)
+const TAG_PRE = String.raw`(?:[|｜][\s|｜]*DSML[\s|｜]*|[A-Za-z_][\w-]{0,31}:)?`
+const INVOKE_OPEN = new RegExp(`<\\s*${TAG_PRE}invoke\\b[^<>]*?\\bname\\s*=\\s*(?:"([^"]+)"|'([^']+)')[^<>]*>`, "g")
+const WRAP_OPEN = new RegExp(`<\\s*${TAG_PRE}(?:tool_calls?|function_calls)\\b[^<>]*>`, "g")
+const INVOKE_CLOSE = new RegExp(`<\\s*/\\s*${TAG_PRE}invoke\\s*>`, "g")
+const PARAM_TAG = new RegExp(`<\\s*${TAG_PRE}parameter\\b([^<>]*?)>([\\s\\S]*?)<\\s*/\\s*${TAG_PRE}parameter\\s*>`, "g")
+// tags a call block leaves around once its calls are read out
+const CALL_JUNK = new RegExp(`<\\s*/?\\s*${TAG_PRE}(?:tool_calls?|function_calls?|invoke|parameter)\\b[^<>]*>`, "g")
+// one tag at a time that junkAt may step over: a closing tag or a wrapper's
+// opening tag. An <invoke> / <parameter> opening tag is a call's own and
+// never stepped over (junkAt stops there so the call is read).
+const JUNK_ONE = new RegExp(`^(?:<\\s*/\\s*${TAG_PRE}(?:tool_calls?|function_calls?|invoke|parameter)\\b[^<>]*>|<\\s*${TAG_PRE}(?:tool_calls?|function_calls)\\b[^<>]*>)`)
+
+// textCallMark says where in a reply's text a written tool call may begin
+// (at, -1 for nowhere), and when it doesn't, how many characters at the
+// end of s could still be the beginning of one (tail): they are held back
+// until it is known what they become.
+export function textCallMark(s) {
+  const str = String(s ?? "")
+  let at = -1
+  for (const m of TEXT_CALL_MARKS) {
+    const i = str.indexOf(m)
+    if (i >= 0 && (at < 0 || i < at)) at = i
+  }
+  for (const re of [INVOKE_OPEN, WRAP_OPEN]) {
+    re.lastIndex = 0
+    const m = re.exec(str)
+    if (m && (at < 0 || m.index < at)) at = m.index
+  }
+  if (at >= 0) return { at, tail: 0 }
+  let tail = 0
+  for (const m of [...TEXT_CALL_MARKS, "<function_calls>", "<minimax:tool_call>", "<minimax:invoke ", "<invoke name=", "<｜DSML｜invoke", "<|DSML|invoke"]) {
+    for (let n = Math.min(m.length - 1, str.length); n > tail; n--) {
+      if (str.endsWith(m.slice(0, n))) {
+        tail = n
+        break
+      }
+    }
+  }
+  return { at: -1, tail }
+}
+
+// jsonSpan reads one JSON object or array starting at i (spaces allowed
+// before it): { value, end } or null.
+function jsonSpan(s, i) {
+  let j = i
+  while (j < s.length && /\s/.test(s[j])) j++
+  const open = s[j]
+  if (open !== "{" && open !== "[") return null
+  const close = open === "{" ? "}" : "]"
+  let depth = 0
+  let inStr = false
+  let esc = false
+  for (let k = j; k < s.length; k++) {
+    const c = s[k]
+    if (inStr) {
+      if (esc) esc = false
+      else if (c === "\\") esc = true
+      else if (c === '"') inStr = false
+      continue
+    }
+    if (c === '"') inStr = true
+    else if (c === open) depth++
+    else if (c === close) {
+      depth--
+      if (depth === 0) {
+        try {
+          return { value: JSON.parse(s.slice(j, k + 1)), end: k + 1 }
+        } catch {
+          return null
+        }
+      }
+    }
+  }
+  return null
+}
+
+// junkAt is how much of s at i is only whitespace, a stray bracket, or the
+// tags a call block leaves around, 0 when something else is there.
+function junkAt(s, i) {
+  let j = i
+  for (;;) {
+    while (j < s.length && /[\s\]]/.test(s[j])) j++
+    if (s[j] === "<") {
+      const m = JUNK_ONE.exec(s.slice(j))
+      if (m) {
+        j += m[0].length
+        continue
+      }
+    }
+    return j - i
+  }
+}
+
+// declaredName is the declared tool a written call names: that name, or the
+// one declared tool whose name differs in case and punctuation alone.
+function declaredName(name, declared) {
+  const n = String(name ?? "").trim()
+  if (!n) return ""
+  if (declared.has(n)) return n
+  // the v3/v5 channels expose tools under a client_ / mcp_client_ label;
+  // a call written with that label still names the declared tool
+  const bare = n.replace(/^(?:mcp_client_|client_)/, "")
+  if (bare !== n && declared.has(bare)) return bare
+  const want = plain(bare)
+  let hit = ""
+  for (const d of declared) {
+    if (plain(d) === want) {
+      if (hit) return ""
+      hit = d
+    }
+  }
+  return hit
+}
+
+// bracketJsonCall reads a call written as "[Assistant called tool NAME
+// (call_id=…) with arguments: {…}]" (what flatten replayed history in
+// before 2027-01-01) or "[earlier tool call] NAME with arguments: {…}"
+// (what it replays in now).
+function bracketJsonCall(s, at, declared) {
+  const rest = s.slice(at)
+  const m = /^\[Assistant called tool\s+([A-Za-z0-9_.:-]+)\s*(?:\(call_id=[^)]*\))?\s+with arguments:\s*/.exec(rest)
+    || /^\[earlier tool call\]\s*([A-Za-z0-9_.:-]+)\s+with arguments:\s*/.exec(rest)
+  if (!m) return null
+  const name = declaredName(m[1], declared)
+  if (!name) return null
+  const span = jsonSpan(rest, m[0].length)
+  if (!span || !span.value || typeof span.value !== "object" || Array.isArray(span.value)) return null
+  let end = at + span.end
+  while (end < s.length && /\s/.test(s[end])) end++
+  if (s[end] === "]") end++
+  return { name, args: span.value, end }
+}
+
+// bracketArgCall reads a call written as "[Assistant tool_call_id=…]NAME
+// [/Assistant tool_call_id]" followed by "[Assistant argument k]v
+// [/Assistant argument]" blocks (deepseek-v4.1-flash-1214 wrote these on
+// 2026-12-30).
+function bracketArgCall(s, at, declared) {
+  const rest = s.slice(at)
+  const m = /^\[Assistant tool_call_id=[^\]]*\]([A-Za-z0-9_.:-]+)\[\/Assistant tool_call_id\]/.exec(rest)
+  if (!m) return null
+  const name = declaredName(m[1], declared)
+  if (!name) return null
+  const args = {}
+  let pos = at + m[0].length
+  for (;;) {
+    let p = pos
+    while (p < s.length && /\s/.test(s[p])) p++
+    const am = /^\[Assistant argument ([A-Za-z0-9_.-]+)\]/.exec(s.slice(p))
+    if (!am) break
+    const open = p + am[0].length
+    const close = s.indexOf("[/Assistant argument]", open)
+    if (close < 0) break
+    args[am[1]] = s.slice(open, close)
+    pos = close + "[/Assistant argument]".length
+  }
+  return { name, args, end: pos }
+}
+
+function attrOf(attrs, key) {
+  const m = new RegExp(`\\b${key}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(attrs)
+  return m ? m[1] ?? m[2] ?? "" : ""
+}
+
+function unxml(s) {
+  return String(s ?? "")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+}
+
+function looseValue(v) {
+  const t = String(v ?? "").trim()
+  if (!t) return ""
+  try {
+    return JSON.parse(t)
+  } catch {
+    return unxml(v)
+  }
+}
+
+// invokeCall reads a call written as <invoke name="…"> (optionally
+// namespaced or DeepSeek DSML-prefixed) with <parameter name="…">…</parameter>
+// children.
+function invokeCall(s, at, declared) {
+  const rest = s.slice(at)
+  INVOKE_OPEN.lastIndex = 0
+  const m = INVOKE_OPEN.exec(rest)
+  if (!m || m.index !== 0) return null
+  const name = declaredName(m[1] ?? m[2] ?? "", declared)
+  if (!name) return null
+  const openEnd = m[0].length
+  INVOKE_CLOSE.lastIndex = openEnd
+  const cm = INVOKE_CLOSE.exec(rest)
+  const closeAt = cm ? cm.index : rest.length
+  const body = rest.slice(openEnd, closeAt)
+  const args = {}
+  PARAM_TAG.lastIndex = 0
+  let pm
+  while ((pm = PARAM_TAG.exec(body))) {
+    const key = attrOf(pm[1], "name")
+    if (!key) continue
+    args[key] = looseValue(pm[2].trim())
+  }
+  // an invoke with prose inside and no parameters is no call: the tag was
+  // only talked about
+  if (!Object.keys(args).length && body.replace(CALL_JUNK, "").trim()) return null
+  const end = at + (cm ? cm.index + cm[0].length : rest.length)
+  return { name, args, end }
+}
+
+// toolCallBody reads what a <tool_call> block holds: Hermes' JSON
+// {"name": …, "arguments": {…}}, or GLM's name then <arg_key>/<arg_value>
+// pairs.
+function toolCallBody(body, declared) {
+  const t = body.trim()
+  if (!t) return null
+  if (t.startsWith("{")) {
+    const span = jsonSpan(t, 0)
+    if (!span || t.slice(span.end).trim()) return null
+    const v = span.value
+    const raw = v?.name ?? v?.tool ?? v?.function?.name ?? v?.function ?? ""
+    const name = declaredName(typeof raw === "string" ? raw : "", declared)
+    if (!name) return null
+    let a = v?.arguments ?? v?.args ?? v?.parameters ?? v?.input ?? {}
+    if (typeof a === "string") {
+      try {
+        a = JSON.parse(a)
+      } catch {
+        return null
+      }
+    }
+    if (!a || typeof a !== "object" || Array.isArray(a)) return null
+    return { name, args: a }
+  }
+  const ak = t.indexOf("<arg_key>")
+  if (ak > 0) {
+    const name = declaredName(t.slice(0, ak).trim(), declared)
+    if (!name) return null
+    const args = {}
+    const re = /<arg_key>([\s\S]*?)<\/arg_key>\s*<arg_value>([\s\S]*?)<\/arg_value>/g
+    let m
+    while ((m = re.exec(t))) args[m[1].trim()] = looseValue(m[2].trim())
+    return { name, args }
+  }
+  return null
+}
+
+// tagCall reads a call written in tags: a <tool_call> block (Hermes JSON,
+// GLM pairs, or a plain invoke inside), or an <invoke name=…>; wrappers
+// such as <function_calls> / <minimax:tool_call> / DSML are stepped over as
+// junk.
+function tagCall(s, at, declared) {
+  const rest = s.slice(at)
+  if (rest.startsWith("<tool_call>")) {
+    const close = rest.indexOf("</tool_call>")
+    if (close < 0) return null
+    const bodyAt = "<tool_call>".length
+    const body = rest.slice(bodyAt, close)
+    const inner = toolCallBody(body, declared)
+    if (inner) return { name: inner.name, args: inner.args, end: at + close + "</tool_call>".length }
+    INVOKE_OPEN.lastIndex = 0
+    const m = INVOKE_OPEN.exec(body)
+    if (m) {
+      const c = invokeCall(body, m.index, declared)
+      if (c && c.end + junkAt(body, c.end) === body.length) {
+        return { name: c.name, args: c.args, end: at + close + "</tool_call>".length }
+      }
+    }
+    return null
+  }
+  return invokeCall(s, at, declared)
+}
+
+// textCalls reads tool calls a model wrote into its reply text instead of
+// calling them (on the flattened v3/v5 channels calls have no structured
+// place to land, so they show up in the GUI as plain text). Same rescue as
+// magpie's gateway does for tag-shaped calls (internal/gateway/textcalls.go),
+// extended with the shapes this plugin's flatten() teaches the model
+// ("[Assistant called tool …]" and "[earlier tool call] NAME with arguments:
+// {…}") and the "[Assistant tool_call_id=…]" form deepseek-v4.1-flash-1214
+// wrote on 2026-12-30. ok is true only when every call in the text is of a
+// declared tool with readable arguments; rest is text before the first call.
+// Text after a call is dropped: the model was narrating a result it faked,
+// and the real one comes back once the call runs.
+export function textCalls(s, declared) {
+  const str = String(s ?? "")
+  const names = declared instanceof Set ? declared : new Set(Array.isArray(declared) ? declared : [])
+  const lead = textCallMark(str)
+  if (lead.at < 0) return { calls: [], rest: str, ok: false }
+  const calls = []
+  let rest = str.slice(0, lead.at)
+  let at = lead.at
+  while (at < str.length) {
+    const c = bracketJsonCall(str, at, names) || bracketArgCall(str, at, names) || tagCall(str, at, names)
+    if (c) {
+      calls.push({ name: c.name, args: c.args })
+      at = c.end
+      continue
+    }
+    const junk = junkAt(str, at)
+    if (junk) {
+      at += junk
+      continue
+    }
+    if (calls.length) {
+      at = str.length
+      break
+    }
+    const next = textCallMark(str.slice(at + 1))
+    if (next.at < 0) {
+      rest += str.slice(at)
+      at = str.length
+      break
+    }
+    rest += str.slice(at, at + 1 + next.at)
+    at += 1 + next.at
+  }
+  return { calls, rest: rest.trim(), ok: calls.length > 0 }
+}
+
+// quotedAt says whether the mark at pos in text sits inside a fenced code
+// block or an inline code span: that is an example being shown in a reply,
+// not a call the model wrote to run (the same guard magpie's gateway has for
+// tag-shaped calls).
+const quotedAt = (text, pos) => {
+  const before = text.slice(0, pos)
+  let fences = 0
+  for (let i = before.indexOf("```"); i >= 0; i = before.indexOf("```", i + 3)) fences++
+  if (fences % 2 === 1) return true
+  const bare = before.replace(/```[\s\S]*?```/g, "")
+  let ticks = 0
+  for (let i = bare.indexOf("`"); i >= 0; i = bare.indexOf("`", i + 1)) ticks++
+  return ticks % 2 === 1
+}
+
+// textGate buffers an answer's text for textCalls: text that cannot be the
+// start of a written call goes out as it arrives, text from where one may
+// begin is held until the answer ends, and then it is given out as calls
+// when all of it is calls of declared tools, else as the text it was. A
+// mark inside code is left as text: the model is showing the shape, not
+// calling.
+export function textGate(declared) {
+  let pending = ""
+  let holding = false
+  let sent = ""
+  return {
+    push(delta) {
+      pending += delta
+      if (holding) return ""
+      let out = ""
+      for (;;) {
+        const { at, tail } = textCallMark(pending)
+        if (at >= 0) {
+          if (quotedAt(sent + out + pending, sent.length + out.length + at)) {
+            out += pending.slice(0, at + 1)
+            pending = pending.slice(at + 1)
+            continue
+          }
+          holding = true
+          out += pending.slice(0, at)
+          pending = pending.slice(at)
+          sent += out
+          return out
+        }
+        if (!tail) {
+          out += pending
+          pending = ""
+          sent += out
+          return out
+        }
+        const cut = pending.length - tail
+        out += pending.slice(0, cut)
+        pending = pending.slice(cut)
+        sent += out
+        return out
+      }
+    },
+    finish() {
+      if (!pending) return { text: "", calls: [] }
+      const held = pending
+      pending = ""
+      const r = textCalls(held, declared)
+      if (r.ok && r.calls.length) return { text: r.rest, calls: r.calls }
+      return { text: held, calls: [] }
+    },
+  }
 }
 
 const plain = (name) => String(name).toLowerCase().replace(/[\s_.-]+/g, "")
@@ -541,6 +949,8 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
   let done = false
   let text = false
   let completed = null
+  const offeredNames = new Set((Array.isArray(offered) ? offered : []).map((f) => String(f?.name ?? f?.function?.name ?? "").trim()).filter(Boolean))
+  const gate = textGate(offeredNames)
   for await (const { event, data } of events) {
     const d = data && typeof data === "object" ? data : {}
     if (event === "error" || (!event && (d.code != null || d.error != null) && !d.thought && !d.content)) {
@@ -554,7 +964,8 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
       const t = event === "thought" ? d.thought : d.response ?? d.content
       if (typeof t === "string" && t) {
         text = true
-        yield { text: t }
+        const out = gate.push(t)
+        if (out) yield { text: out }
       }
       continue
     }
@@ -589,6 +1000,9 @@ export async function* v3Parts(events, tools, { tokensOf, callId, offered = offe
     yield { error: "Trae's agent task ended before its turn did", code: null }
     return
   }
+  const held = gate.finish()
+  if (held.text) yield { text: held.text }
+  for (const w of held.calls) calls.set("text:" + calls.size, { id: callId(), name: w.name, pieces: [JSON.stringify(w.args)] })
   const out = []
   for (const c of calls.values()) {
     const u = declaredCall(unwrapCall(c.name, mergeArgs(c.pieces), declared), declared, offered)

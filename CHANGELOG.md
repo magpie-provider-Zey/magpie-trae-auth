@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 0.2.93-local.20270101-r1 — 正文里写出来的工具调用救回成真调用
+
+- 背景：在 Trae CN 的扁平化通道（v3 任务、v5 generate、普通对话的文本回放）上，模型在长会话里会把工具调用写进正文（`[earlier tool call] PowerShell with arguments: {…}`、`[Assistant called tool …]`、`[Assistant tool_call_id=…]`，以及 `<tool_call>` / `<invoke>` 一类标签），调用方只收到一大段文字，界面里满是命令与伪造结果的原文。
+- `agentv3.mjs` 新增 `textCallMark` / `textCalls` / `textGate`：流式文字只在可能开始写调用的前缀处先扣住；回合结束若这段是声明过的工具且参数可读，就转成真正的工具调用（`finish: tool_calls`），调用之后模型自己编的文字丢弃；不是调用就按原文当正文放行。反引号与代码块里的示例不转换。支持扁平化回放格式、`<tool_call>`（Hermes JSON / GLM 键值对）、`<invoke name=…>`（含命名空间与 DeepSeek DSML 前缀），并识别 `client_` / `mcp_client_` 前缀。
+- 接线：`v3Parts`（agent-v3 任务）、`v5Parts`（v5 generate）与 `index.mjs` 普通对话的 `parts()` 都套上同一道闸门。
+- 提示：`flatten` 历史回放改为 `[earlier tool call] NAME with arguments: …` 与 `[earlier tool result of NAME]:`；`toolNote` 与 v5 的 `TOOL_CALLS.md` 规则各加一句「通过工具调用本身发起调用，不要把调用写成正文」。
+- 测试：新增 `tests/textcalls.test.mjs`（7 个），`tests/agentv5.test.mjs` 补 2 个 v5 文字调用用例；用出事会话里的 75,858 字符原文离线回放，收成 29 字正文加 1 个 `PowerShell` 调用。
+- 版本：`0.2.93-local.20270101-r1`。
+
+验证：`node --test` 38 个全过；`node scripts/check.mjs` CHECK_OK；离线回放真实出事的 75,858 字符回复，`textGate` 在 37 字分块下收成 29 字正文加 1 个合法 `PowerShell` 调用。
+
+未验证：Trae CN 账号当前 `kimi-k3.2-flash` 在 v5 回 4011（429），带工具的 3426 实发未通过；`parts()` 主对话通道与 v3 任务的救回只有离线测试覆盖，未用真实上游响应复测；代码块示例的判定按反引号计数，未覆盖 4 个及以上反引号围栏。
+
 ## 0.2.93-local.20261226-r1 — Trae CN v5 generate 通道（`llm_utils_chat` 与 agent 任务都被 4011 拒绝后的第三路）
 
 - 背景：Trae CN 自 2026-12-21 起对部分个人账号把 `/api/agent/v3/llm_utils_chat` 与 agent 任务 `/api/agent/v3/create_agent_task` 都回 HTTP 403 `{"code":4011,"message":"access_rejected [U002]"}`（额度页与模型列表正常，重登换设备后仍一样）。
